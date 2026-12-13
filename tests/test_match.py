@@ -170,6 +170,39 @@ def test_start_end_span_omitted_is_group_0_but_none_is_index_error():
         mb.end(None)
 
 
+def test_unhashable_group_argument_raises_type_error_like_re():
+    # With named groups re resolves a non-int group in `groupindex` (a
+    # dict), so an unhashable argument leaks its TypeError; a hashable
+    # unknown one is IndexError.
+    m = rurex.match("(?P<w>a)", "a")
+    ref = stdre.match("(?P<w>a)", "a")
+    for bad in ({}, [], bytearray(b"w")):
+        for call in (
+            lambda o: o.group(bad),
+            lambda o: o.start(bad),
+            lambda o: o.end(bad),
+            lambda o: o.span(bad),
+            lambda o: o[bad],
+        ):
+            with pytest.raises(TypeError) as ours:
+                call(m)
+            with pytest.raises(TypeError) as theirs:
+                call(ref)
+            assert str(ours.value) == str(theirs.value)
+    # A hashable unknown argument stays IndexError, as in re.
+    with pytest.raises(IndexError, match="no such group"):
+        m.group(b"w")
+    with pytest.raises(IndexError, match="no such group"):
+        ref.group(b"w")
+    # Without named groups re never hashes the argument.
+    plain, plain_ref = rurex.match("(a)", "a"), stdre.match("(a)", "a")
+    for bad in ({}, []):
+        with pytest.raises(IndexError, match="no such group"):
+            plain.group(bad)
+        with pytest.raises(IndexError, match="no such group"):
+            plain_ref.group(bad)
+
+
 def test_regs_is_a_tuple_of_pairs_like_re():
     # re.Match.regs is a tuple of (start, end) pairs, group 0 first,
     # (-1, -1) for a group that did not participate; it is hashable and
