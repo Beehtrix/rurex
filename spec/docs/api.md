@@ -55,6 +55,7 @@ friends can be passed directly:
 
 | Constant          | Value | Effect                                                        |
 |-------------------|-------|---------------------------------------------------------------|
+| `NOFLAG`          | 0     | no flags (the explicit default)                               |
 | `IGNORECASE`/`I`  | 2     | case-insensitive matching                                     |
 | `MULTILINE`/`M`   | 8     | `^`/`$` match at line boundaries                              |
 | `DOTALL`/`S`      | 16    | `.` matches newlines                                          |
