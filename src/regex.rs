@@ -3539,13 +3539,41 @@ impl Scanner {
         let mut entry_starts: Vec<usize> = Vec::with_capacity(entries.len());
         let mut start = 1;
         for entry in entries {
-            let pair = entry.extract::<(&str, Bound<'py, PyAny>)>().map_err(|_| {
-                PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs")
-            })?;
+            // `re` does `phrase, action = item`, so any 2-item iterable
+            // is a pair, not only a tuple.
+            let pair_err =
+                || PyTypeError::new_err("lexicon must be a sequence of (pattern, action) pairs");
+            // Unpack like CPython: read at most three items, so an
+            // unbounded iterator ends in `too many values` instead of
+            // hanging, and an iterator's own exception propagates.
+            let mut iter = entry.try_iter().map_err(|_| pair_err())?;
+            let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(3);
+            while items.len() < 3 {
+                match iter.next() {
+                    Some(item) => items.push(item?),
+                    None => break,
+                }
+            }
+            // Wrong arity reads like CPython's unpack error.
+            match items.len() {
+                2 => {}
+                0 | 1 => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "not enough values to unpack (expected 2, got {})",
+                        items.len()
+                    )));
+                }
+                _ => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "too many values to unpack (expected 2)",
+                    ));
+                }
+            }
+            let phrase = items[0].extract::<String>().map_err(|_| pair_err())?;
             entry_starts.push(start);
-            start += pair.0.chars().count() + 3;
-            phrases.push(format!("({})", pair.0));
-            actions.push(pair.1.clone().unbind());
+            start += phrase.chars().count() + 3;
+            phrases.push(format!("({})", phrase));
+            actions.push(items[1].clone().unbind());
             lexicon_items.push(entry.clone().unbind());
         }
         let combined = phrases.join("|");
