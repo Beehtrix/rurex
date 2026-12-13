@@ -24,6 +24,22 @@ def test_empty_set():
     assert s.matches("anything") == []
 
 
+def test_empty_set_matches_nothing_on_a_stand_in_collision_haystack():
+    # A surrogate plus a stand-in-block character cannot be transcoded,
+    # but an empty set has nothing to match, so it never reads it.
+    h = "\ud800\U000f0000"
+    s = rurex.compile_set([])
+    assert s.is_match(h) is False
+    assert s.matches(h) == []
+    # The haystack is still validated: the same TypeErrors as a
+    # non-empty set (api.md, "RegexSet objects").
+    for bad in (42, None, b"x"):
+        with pytest.raises(TypeError):
+            s.is_match(bad)
+        with pytest.raises(TypeError):
+            s.matches(bad)
+
+
 def test_flags_apply_to_all_patterns():
     s = rurex.compile_set([r"foo", r"bar"], rurex.IGNORECASE)
     assert s.matches("FOO BaR") == [True, True]

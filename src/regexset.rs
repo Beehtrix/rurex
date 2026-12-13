@@ -212,7 +212,15 @@ pub(crate) fn build(py: Python<'_>, patterns: &Bound<'_, PyAny>, flags: u32) -> 
 impl RegexSet {
     /// True if any pattern in the set matches `text`.
     fn is_match(&self, py: Python<'_>, text: &Bound<'_, PyAny>) -> PyResult<bool> {
+        // The haystack is validated first (type and mode errors are the
+        // same as for a non-empty set), but an empty set matches
+        // nothing, so it is answered before the haystack is read: a
+        // stand-in collision would otherwise raise while transcoding for
+        // a set with nothing to match.
         let mut keep = extract_hay(self.bytes_mode, text)?;
+        if self.is_empty() {
+            return Ok(false);
+        }
         let detach = keep.detachable();
         match keep.hay(self.stand_in)? {
             Hay::Text(s, _, _) => match &self.inner {
@@ -233,6 +241,9 @@ impl RegexSet {
         text: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
         let mut keep = extract_hay(self.bytes_mode, text)?;
+        if self.is_empty() {
+            return Ok(PyList::empty(py));
+        }
         let detach = keep.detachable();
         let flags_vec: Vec<bool> = match keep.hay(self.stand_in)? {
             Hay::Text(s, _, _) => match &self.inner {
@@ -251,6 +262,16 @@ impl RegexSet {
             },
         };
         PyList::new(py, flags_vec)
+    }
+}
+
+impl RegexSet {
+    /// True when the set holds no pattern: it can never match.
+    fn is_empty(&self) -> bool {
+        match &self.inner {
+            SetInner::Text(set) => set.is_empty(),
+            SetInner::Bytes(set) => set.is_empty(),
+        }
     }
 }
 
