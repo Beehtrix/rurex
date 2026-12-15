@@ -200,20 +200,45 @@ fn cached_compile(py: Python<'_>, pattern: &Bound<'_, PyAny>, flags: u32) -> PyR
 #[pyfunction]
 fn escape<'py>(py: Python<'py>, pattern: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(s) = pattern.cast::<PyString>() {
-        let escaped = escape_bytes(
-            s.to_str()
-                .map_err(|_| PyTypeError::new_err("invalid str argument"))?
-                .as_bytes(),
-        );
-        Ok(PyString::new(py, &String::from_utf8_lossy(&escaped)).into_any())
-    } else if let Ok(b) = pattern.cast::<PyBytes>() {
-        Ok(PyBytes::new(py, &escape_bytes(b.as_bytes())).into_any())
-    } else {
-        Err(PyTypeError::new_err(format!(
-            "escape() argument must be str or bytes, not {}",
-            pattern.get_type()
-        )))
+        // A `str` with a lone surrogate is escaped through its
+        // surrogate-pass bytes and decoded back the same way, so the
+        // surrogate survives (a per-character translate, as in `re`).
+        let escaped = escape_bytes(&crate::regex::str_surrogatepass(s)?);
+        return Ok(crate::regex::decode_surrogatepass(py, &escaped)?.into_any());
     }
+    if let Ok(b) = pattern.cast_exact::<PyBytes>() {
+        return Ok(PyBytes::new(py, &escape_bytes(b.as_bytes())).into_any());
+    }
+    // Any other bytes-like object is read as bytes, as `re.escape` does:
+    // it runs `str(pattern, "latin1")`, which accepts a contiguous buffer
+    // only and reports the same TypeError otherwise.
+    let type_name = pattern
+        .get_type()
+        .name()
+        .map_or_else(|_| "?".to_string(), |n| n.to_string());
+    let bad = || {
+        PyTypeError::new_err(format!(
+            "decoding to str: need a bytes-like object, {type_name} found"
+        ))
+    };
+    let view = py
+        .import("builtins")?
+        .getattr("memoryview")?
+        .call1((pattern,))
+        .map_err(|err| match err.traceback(py) {
+            // An exception from the object's own `__buffer__` propagates.
+            Some(_) => err,
+            None => bad(),
+        })?;
+    if !view.getattr("c_contiguous")?.is_truthy()? {
+        return Err(bad());
+    }
+    let bytes = view
+        .call_method0("tobytes")
+        .map_err(|_| bad())?
+        .cast_into::<PyBytes>()
+        .map_err(|_| bad())?;
+    Ok(PyBytes::new(py, &escape_bytes(bytes.as_bytes())).into_any())
 }
 
 /// Prefix a backslash to every regex metacharacter, mirroring
