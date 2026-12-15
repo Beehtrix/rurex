@@ -236,3 +236,89 @@ def test_min_repeat_greater_than_max_repeat_matches_re():
             theirs.value.lineno,
             theirs.value.colno,
         )
+
+
+WINDOW_METHODS = (
+    "search",
+    "match",
+    "prefixmatch",
+    "fullmatch",
+    "findall",
+    "finditer",
+    "scanner",
+    "count",
+)
+
+
+def test_pos_endpos_overflow_uses_cpython_ssize_message():
+    # re converts pos/endpos with PyNumber_Index + PyLong_AsSsize_t, so the
+    # message says ssize_t, on every windowed method and either bound.
+    for name in WINDOW_METHODS:
+        method = getattr(rurex.compile("a"), name)
+        for args in ((2**63,), (-(2**63) - 1,), (0, 2**63)):
+            with pytest.raises(OverflowError) as ours:
+                method("a", *args)
+            assert "C ssize_t" in str(ours.value), (name, args)
+    with pytest.raises(OverflowError) as theirs:
+        stdre.compile("a").search("a", 2**63)
+    with pytest.raises(OverflowError) as ours:
+        rurex.compile("a").search("a", 2**63)
+    assert str(ours.value) == str(theirs.value)
+
+
+def test_pos_endpos_keeps_the_index_protocol_errors():
+    # An object whose __index__ raises keeps its own error, as in re; the
+    # conversion is CPython's, not PyO3's long conversion.
+    class Boom:
+        def __index__(self):
+            raise OverflowError("mine")
+
+    class Nope:
+        def __index__(self):
+            raise ValueError("nope")
+
+    # `prefixmatch` and `count` are rurex additions; compare only where
+    # the interpreter's `re` has the method.
+    shared = tuple(
+        name for name in WINDOW_METHODS if hasattr(stdre.Pattern, name)
+    )
+    for bad in (Boom(), Nope(), 1.0, "x", None):
+        for name in shared:
+            # An explicit `endpos=None` is rurex's documented acceptance
+            # difference (report-1797129385), so only `pos` takes it.
+            windows = ((bad,),) if bad is None else ((bad,), (0, bad))
+            for args in windows:
+                for module in (rurex, stdre):
+                    try:
+                        getattr(module.compile("a"), name)("a", *args)
+                    except Exception as exc:  # noqa: BLE001 - compared below
+                        seen = (type(exc).__name__, str(exc))
+                    else:
+                        seen = ("ok",)
+                    if module is rurex:
+                        ours = seen
+                    else:
+                        theirs = seen
+                assert ours == theirs, (name, args, bad, ours, theirs)
+    # An in-range window, a bool and an int subclass still work.
+    assert rurex.compile("b").search("abc", 0, 99).span() == (1, 2)
+    assert rurex.compile("b").search("abc", True).span() == (1, 2)
+    assert rurex.compile("b").search("abc", type("I", (int,), {})(1)).span() == (1, 2)
+
+
+def test_window_signatures_still_show_their_defaults():
+    # The pos/endpos arguments are extracted through a custom type whose
+    # default is not a literal, so the text signature is written out; it
+    # must keep PyO3's shape (the $self that becomes positional-only).
+    import inspect
+
+    for name in WINDOW_METHODS:
+        method = rurex.Pattern.__dict__[name]
+        assert method.__text_signature__ == (
+            "($self, string, pos=0, endpos=None)"
+        ), name
+        assert str(inspect.signature(method)) == (
+            "(self, /, string, pos=0, endpos=None)"
+        ), name
+        bound = inspect.signature(getattr(rurex.compile("a"), name))
+        assert str(bound) == "(string, pos=0, endpos=None)", (name, bound)

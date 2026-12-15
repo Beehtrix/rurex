@@ -509,16 +509,40 @@ fn advance_after(spans: &[Option<(usize, usize)>], scan: &mut usize) -> Option<u
     }
 }
 
-/// A Python `pos` argument as a window start: `re` reads it as a
-/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
-/// negative one as 0.
+/// A `pos`/`endpos` argument: a C `Py_ssize_t`, converted exactly as
+/// `re` converts it (`PyNumber_Index`, then `PyLong_AsSsize_t`).
+///
+/// PyO3's `isize` extraction goes through `long`, so an int beyond
+/// `Py_ssize_t` would say "C long"; CPython's own conversion says
+/// `Python int too large to convert to C ssize_t`, and an object whose
+/// `__index__` raises keeps its own error.
+pub(crate) struct WindowIdx(pub isize);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for WindowIdx {
+    type Error = PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let py = obj.py();
+        // SAFETY: `PyNumber_Index` returns a new reference or null; a
+        // null comes with a Python exception set.
+        let index =
+            unsafe { Bound::from_owned_ptr_or_err(py, pyo3::ffi::PyNumber_Index(obj.as_ptr()))? };
+        // SAFETY: `index` is a Python int; a failure is signalled by -1
+        // with an exception set, which `PyErr::occurred` reports.
+        let value = unsafe { pyo3::ffi::PyLong_AsSsize_t(index.as_ptr()) };
+        if value == -1 && PyErr::occurred(py) {
+            return Err(PyErr::fetch(py));
+        }
+        Ok(WindowIdx(value))
+    }
+}
+
+/// A `pos` argument as a window start: `re` treats a negative one as 0.
 fn window_start(pos: isize) -> usize {
     pos.max(0) as usize
 }
 
-/// A Python `endpos` argument as a window end: `re` reads it as a
-/// `Py_ssize_t` (so a larger int is an `OverflowError`) and treats a
-/// negative one as 0.
+/// An `endpos` argument as a window end: `re` treats a negative one as 0.
 fn window_end(endpos: Option<isize>) -> Option<usize> {
     endpos.map(|e| e.max(0) as usize)
 }
@@ -2174,61 +2198,98 @@ impl Regex {
     /// First match anywhere in the `[pos, endpos)` window. Unlike
     /// slicing, `^`/`\A` still anchor at the real text start, exactly
     /// like `re.search`.
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn search<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::search_from(&this, py, string, window_start(pos), window_end(endpos))
+        Self::search_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// Match anchored at the start of the `[pos, endpos)` window.
     /// The Python 3.15 preferred name (ADR-0007); `re.match` under its
     /// historic name — both expose the same behavior, like CPython.
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn prefixmatch<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::match_from(&this, py, string, window_start(pos), window_end(endpos))
+        Self::match_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// The historic name for `prefixmatch`, soft deprecated in
     /// CPython 3.15 but kept for compatibility — exactly like `re`.
-    #[pyo3(name = "match", signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        name = "match",
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn match_<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::match_from(&this, py, string, window_start(pos), window_end(endpos))
+        Self::match_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// A scanner for successive `match`/`search` calls over one text,
     /// like `re.Pattern.scanner` (`_sre.SRE_Scanner`).
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn scanner<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<SreScanner> {
         // Same window computation as finditer; the scanner owns its
         // advancing cursor from there.
         let this = py_handle(&slf, py);
-        let it = Self::finditer_from(&this, py, string, window_start(pos), window_end(endpos))?;
+        let it = Self::finditer_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )?;
         Ok(SreScanner {
             re: it.re,
             string: it.string,
@@ -2248,29 +2309,47 @@ impl Regex {
     }
 
     /// The whole `[pos, endpos)` window must match.
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn fullmatch<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<Option<Match>> {
         let this = py_handle(&slf, py);
-        Self::fullmatch_from(&this, py, string, window_start(pos), window_end(endpos))
+        Self::fullmatch_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// A lazy iterator of matches over the `[pos, endpos)` window.
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn finditer<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<FindIter> {
         let this = py_handle(&slf, py);
-        Self::finditer_from(&this, py, string, window_start(pos), window_end(endpos))
+        Self::finditer_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// All matches as values: whole-match strings without groups, the
@@ -2282,16 +2361,25 @@ impl Regex {
     /// values are constructed — no `Match` objects, no per-match
     /// span-to-character conversion (byte-unit slices produce the same
     /// strings).
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn findall<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<Bound<'py, PyList>> {
         let this = py_handle(&slf, py);
-        Self::findall_from(&this, py, string, window_start(pos), window_end(endpos))
+        Self::findall_from(
+            &this,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// Number of non-overlapping matches in the `[pos, endpos)` window.
@@ -2301,15 +2389,24 @@ impl Regex {
     /// number the caller usually throws away (ADR-0020). The value is
     /// exactly `len(finditer(string, pos, endpos))` — same window, same
     /// left-to-right advancement, including CPython's zero-width rule.
-    #[pyo3(signature = (string, pos = 0, endpos = None))]
+    #[pyo3(
+        signature = (string, pos = WindowIdx(0), endpos = None),
+        text_signature = "($self, string, pos=0, endpos=None)"
+    )]
     fn count<'py>(
         slf: PyRef<'_, Self>,
         py: Python<'py>,
         string: &Bound<'py, PyAny>,
-        pos: isize,
-        endpos: Option<isize>,
+        pos: WindowIdx,
+        endpos: Option<WindowIdx>,
     ) -> PyResult<usize> {
-        Self::count_from(&slf, py, string, window_start(pos), window_end(endpos))
+        Self::count_from(
+            &slf,
+            py,
+            string,
+            window_start(pos.0),
+            window_end(endpos.map(|e| e.0)),
+        )
     }
 
     /// Split `text` on matches, including capture groups in the result
