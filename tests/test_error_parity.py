@@ -381,3 +381,48 @@ def test_incomplete_hex_escape_quotes_the_escape_written():
     # message names the escape rather than calling it incomplete.
     with pytest.raises(rurex.error, match=r"bad escape \\uD800 at position 0"):
         rurex.compile("\\uD800")
+
+
+def test_incomplete_escape_at_end_of_pattern_matches_re():
+    # Too few hex digits at the end of the pattern is "incomplete escape
+    # \X…" at the backslash; \p and \p{ are simply unknown.
+    for pat in (
+        r"\x1", r"\u12", r"\U1234567", r"\x", r"\u", r"\U", r"a\x1",
+        r"\p", r"\p{", b"\\x1", b"\\u12", b"\\p",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value), pat
+    # A dangling final backslash that immediately follows the escape is
+    # reported instead of that escape's own error.
+    for pat in (
+        "\\x1\\", "\\q\\", "\\p\\", "\\x\\", "a\\", "a\n\\",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value), pat
+        assert (ours.value.msg, ours.value.pos) == (
+            theirs.value.msg,
+            theirs.value.pos,
+        ), pat
+    # An earlier error with content before the dangling backslash still
+    # wins, as in re: the tokenizer reaches it first.
+    for pat in (
+        "[z-a]\\", "a**bc\\", "a{2,1}bc\\", "\\qbc\\", "\\x1bc\\",
+    ):
+        with pytest.raises(rurex.error) as ours:
+            rurex.compile(pat)
+        with pytest.raises(stdre.error) as theirs:
+            stdre.compile(pat)
+        assert str(ours.value) == str(theirs.value), pat
+    # An escaped backslash at the end is not dangling.
+    assert rurex.compile("a\\\\").match("a\\")
+    # The set path keeps its earliest-invalid-pattern order.
+    with pytest.raises(rurex.error, match=r"missing \), unterminated subpattern"):
+        rurex.compile_set(["(", "\\"])
+    with pytest.raises(rurex.error, match="multiple repeat"):
+        rurex.compile_set(["a**", "\\"])
