@@ -171,10 +171,14 @@ def test_template_malformed_names_cover_expand_sub_and_bytes():
         mb.expand(b"\\g<\xc3\xa9>")
     assert (ours.value.msg, ours.value.pos) == (
         "bad character in group name '\\xc3\\xa9'", 3)
-    with pytest.raises(stdre.error) as theirs:
-        stdre.match(b"(a)", b"a").expand(b"\\g<\xc3\xa9>")
-    assert (ours.value.msg, ours.value.pos) == (
-        theirs.value.msg, theirs.value.pos)
+    # Python 3.10 renders a bytes group name as latin-1 text instead of
+    # escaped bytes, so compare against the live `re` only where it has
+    # the 3.11+ wording (see test_bytes_group_names_are_ascii_identifiers_like_re).
+    if sys.version_info >= (3, 11):
+        with pytest.raises(stdre.error) as theirs:
+            stdre.match(b"(a)", b"a").expand(b"\\g<\xc3\xa9>")
+        assert (ours.value.msg, ours.value.pos) == (
+            theirs.value.msg, theirs.value.pos)
     with pytest.raises(rurex.PatternError) as ours:
         mb.expand(b"\\g<1a>")
     assert ours.value.msg == "bad character in group name '1a'"
